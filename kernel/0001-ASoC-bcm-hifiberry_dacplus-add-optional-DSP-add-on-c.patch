@@ -1,0 +1,152 @@
+From f88ac60ba9765291d929d7b6a14da748cdd4536b Mon Sep 17 00:00:00 2001
+From: cxfxcxcb <72253403+xc0f0c0bx@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 22:40:27 +0100
+Subject: [PATCH] ASoC: bcm: hifiberry_dacplus: add optional DSP add-on capture
+ path
+
+A HiFiBerry DSP add-on sits between the Pi and a DAC+/Amp100 and can send
+audio back to the Pi on the I2S data-in line (GPIO20), for example the
+signal on its S/PDIF input. The DAC+ machine driver only registers a
+playback codec, so that audio cannot be captured.
+
+Add a "hifiberry-dacplus,dsp_capture" DT property. When it is set, the
+DAI link gets a second codec, the existing "hifiberry,dacplusdsp" dummy
+codec, which provides the capture DAI. The PCM512x stays codec 0 and
+keeps handling playback, clocking and the mixer controls, so the card
+name, the playback device and the controls are unchanged. Capture runs
+at the playback sample rate, as both directions share one I2S link.
+
+startup/shutdown now return early for capture streams, so opening or
+closing a capture stream never toggles the LEDs or the amplifier mute
+GPIO.
+
+hifiberry-amp100-overlay gains a dsp_capture parameter that enables the
+dummy codec node (dormant fragment) and sets the property.
+
+Compile-tested against rpi-6.18.y on a Raspberry Pi 4 (no warnings).
+The same change, built out of tree as a separate module with its own
+compatible string, runs on a Raspberry Pi 4 with an Amp100 and a DSP
+add-on whose program routes its S/PDIF receiver to SDATA_OUT3: playback
+is unchanged and the optical input is captured and recorded.
+
+Signed-off-by: cxfxcxcb <72253403+xc0f0c0bx@users.noreply.github.com>
+---
+ arch/arm/boot/dts/overlays/README             |  6 +++++
+ .../dts/overlays/hifiberry-amp100-overlay.dts | 13 ++++++++++
+ sound/soc/bcm/hifiberry_dacplus.c             | 25 +++++++++++++++++++
+ 3 files changed, 44 insertions(+)
+
+diff --git a/arch/arm/boot/dts/overlays/README b/arch/arm/boot/dts/overlays/README
+index eba94a4..ec4b121 100644
+--- a/arch/arm/boot/dts/overlays/README
++++ b/arch/arm/boot/dts/overlays/README
+@@ -2031,6 +2031,12 @@ Params: 24db_digital_gain       Allow gain to be applied via the PCM512x codec
+         mute_ext_ctl            The amplifier's HW mute control is enabled
+                                 in ALSA mixer and set to <val>.
+                                 Will be overwritten by ALSA user settings.
++        dsp_capture             Add a capture device for audio sent back to
++                                the Pi by a HiFiBerry DSP add-on on the I2S
++                                data-in line (GPIO20), e.g. its S/PDIF
++                                input. The DSP program must route the audio
++                                to that serial output; capture runs at the
++                                playback sample rate.
+ 
+ 
+ Name:   hifiberry-amp3
+diff --git a/arch/arm/boot/dts/overlays/hifiberry-amp100-overlay.dts b/arch/arm/boot/dts/overlays/hifiberry-amp100-overlay.dts
+index b38e663..ef6a73e 100644
+--- a/arch/arm/boot/dts/overlays/hifiberry-amp100-overlay.dts
++++ b/arch/arm/boot/dts/overlays/hifiberry-amp100-overlay.dts
+@@ -53,6 +53,17 @@ hifiberry_dacplus: __overlay__ {
+ 		};
+ 	};
+ 
++	fragment@4 {
++		target-path = "/";
++		__dormant__ {
++			dacplusdsp-codec {
++				#sound-dai-cells = <0>;
++				compatible = "hifiberry,dacplusdsp";
++				status = "okay";
++			};
++		};
++	};
++
+ 	__overrides__ {
+ 		24db_digital_gain =
+ 			<&hifiberry_dacplus>,"hifiberry,24db_digital_gain?";
+@@ -63,5 +74,7 @@ __overrides__ {
+ 		leds_off = <&hifiberry_dacplus>,"hifiberry-dacplus,leds_off?";
+ 		mute_ext_ctl = <&hifiberry_dacplus>,"hifiberry-dacplus,mute_ext_ctl:0";
+ 		auto_mute = <&hifiberry_dacplus>,"hifiberry-dacplus,auto_mute?";
++		dsp_capture = <0>,"+4",
++			<&hifiberry_dacplus>,"hifiberry-dacplus,dsp_capture?";
+ 	};
+ };
+diff --git a/sound/soc/bcm/hifiberry_dacplus.c b/sound/soc/bcm/hifiberry_dacplus.c
+index 589ff38..734edec 100644
+--- a/sound/soc/bcm/hifiberry_dacplus.c
++++ b/sound/soc/bcm/hifiberry_dacplus.c
+@@ -59,6 +59,7 @@ static bool auto_mute;
+ static int mute_ext_ctl;
+ static int mute_ext;
+ static bool tas_device;
++static bool dsp_capture;
+ static struct gpio_desc *snd_mute_gpio;
+ static struct gpio_desc *snd_reset_gpio;
+ static struct snd_soc_card snd_rpi_hifiberry_dacplus;
+@@ -335,6 +336,10 @@ static int snd_rpi_hifiberry_dacplus_startup(
+ 		}
+ 	}
+ 
++	/* a capture stream (dsp_capture) must not drive the LEDs or the HW mute */
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
+ 	if (auto_mute)
+ 		gpiod_set_value_cansleep(snd_mute_gpio, 0);
+ 	if (leds_off)
+@@ -349,6 +354,9 @@ static void snd_rpi_hifiberry_dacplus_shutdown(
+ 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
+ 	struct snd_soc_component *component = snd_soc_rtd_to_codec(rtd, 0)->component;
+ 
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return;
++
+ 	snd_soc_component_update_bits(component, PCM512x_GPIO_CONTROL_1, 0x08, 0x00);
+ 	if (auto_mute)
+ 		gpiod_set_value_cansleep(snd_mute_gpio, 1);
+@@ -366,6 +374,17 @@ SND_SOC_DAILINK_DEFS(rpi_hifiberry_dacplus,
+ 	DAILINK_COMP_ARRAY(COMP_CODEC("pcm512x.1-004d", "pcm512x-hifi")),
+ 	DAILINK_COMP_ARRAY(COMP_PLATFORM("bcm2708-i2s.0")));
+ 
++/*
++ * Optional capture path (dsp_capture): a HiFiBerry DSP add-on between the Pi and the
++ * card can send audio back to the Pi on the I2S data-in line (e.g. its S/PDIF input).
++ * The dacplusdsp dummy codec provides the capture DAI; the PCM512x stays codec 0 and
++ * keeps handling playback, clocking and controls.
++ */
++static struct snd_soc_dai_link_component rpi_hifiberry_dacplus_dsp_codecs[] = {
++	COMP_CODEC("pcm512x.1-004d", "pcm512x-hifi"),
++	COMP_CODEC("dacplusdsp-codec", "dacplusdsp-hifi"),
++};
++
+ static struct snd_soc_dai_link snd_rpi_hifiberry_dacplus_dai[] = {
+ {
+ 	.name		= "HiFiBerry DAC+",
+@@ -492,6 +511,12 @@ static int snd_rpi_hifiberry_dacplus_probe(struct platform_device *pdev)
+ 						"hifiberry-dacplus,leds_off");
+ 		auto_mute = of_property_read_bool(pdev->dev.of_node,
+ 						"hifiberry-dacplus,auto_mute");
++		dsp_capture = of_property_read_bool(pdev->dev.of_node,
++						"hifiberry-dacplus,dsp_capture");
++		if (dsp_capture) {
++			dai->codecs = rpi_hifiberry_dacplus_dsp_codecs;
++			dai->num_codecs = ARRAY_SIZE(rpi_hifiberry_dacplus_dsp_codecs);
++		}
+ 
+ 		/*
+ 		 * check for HW MUTE as defined in DT-overlay
+-- 
+2.55.0.windows.4
+
