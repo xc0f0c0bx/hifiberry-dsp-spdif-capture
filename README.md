@@ -113,8 +113,10 @@ crossover or a 68 Hz room-correction PEQ came out level-dependent or flat). Doub
 | parameter addresses | | every DM0 parameter **+4** (e.g. enableSPDIF 4750 → 4754, volumeLimitPi 37 → 41, IIR_A 375 → 379); the profile metadata lists the new addresses |
 | filter coefficients | 5 words 8.24 | unchanged format |
 
-Settings stored for v15 must be moved to the new addresses (and delays scaled ×2 for 96 → 192 kHz) before they are
-restored on DP192.
+Stored settings are keyed by the program checksum, so settings saved for v15 are not applied to DP192.
+
+In the web UI the profiles are listed as "DSP add-on DP192 (192 kHz)" and "DSP add-on DP192 (192 kHz) + S/PDIF capture",
+as community profiles (`author` / `authorURL` metadata), not made by HiFiBerry.
 
 Reproduce the project byte for byte:
 ```
@@ -135,15 +137,15 @@ Running on a DSP add-on since 2026-11-12.
 | file | what | sha256 (first 16) |
 |---|---|---|
 | `dsp/dsp-addon-v15-dp192.dspproj` | SigmaStudio 4.7 project (DP192) | `932aa37a1d4f2945` |
-| `dsp/dsp-addon-192-15dp.xml` | profile, DP192 | `5128267baf73c2e0` |
+| `dsp/dsp-addon-192-15dp.xml` | profile, DP192 | `5e0a524c0566505c` |
 | `dsp/eeprom-192-15dp.bin` | self-boot EEPROM image, DP192 | `de0cfd53fedf0989` |
-| `dsp/dsp-addon-192-15dp-spdifcapture.xml` | profile, DP192 + S/PDIF capture | `cb55d2e13d5f637d` |
+| `dsp/dsp-addon-192-15dp-spdifcapture.xml` | profile, DP192 + S/PDIF capture | `d1d41f51639b9359` |
 | `dsp/eeprom-192-15dp-spdifcapture.bin` | self-boot EEPROM image, DP192 + S/PDIF capture | `082b0c33282e73d4` |
 
 Full hashes: [SHA256SUMS](SHA256SUMS).
 
-The two `-spdifcapture` files differ from the plain ones only in the five registers above (plus the EEPROM checksum);
-`make_tap_profile.py` regenerates them byte for byte.
+The two `-spdifcapture` files differ from the plain ones only in the five registers above (plus the EEPROM checksum)
+and the " + S/PDIF capture" suffix of the profile name; `make_tap_profile.py` regenerates them byte for byte.
 
 ## Limits / notes
 - The Pi's I2S clocks come from the card (PCM512x is clock master), so they run only while playback is open. A
